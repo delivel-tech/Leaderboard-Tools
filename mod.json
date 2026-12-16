@@ -1,0 +1,17 @@
+{
+	"geode": "6.0.0",
+	"gd": {
+		"win": "2.2091",
+		"android": "2.2091",
+		"mac": "2.2091",
+		"ios": "2.2091"
+	},
+	"id": "delivel.leaderboard-tools",
+	"name": "Leaderboard Tools",
+	"version": "v1.0.0",
+	"developer": "Delivel",
+	"description": "Tools for Leaderboards",
+	"dependencies": {
+		"geode.node-ids": ">=v1.23.3"
+	}
+}
