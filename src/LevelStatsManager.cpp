@@ -14,6 +14,7 @@
 #include <Geode/utils/async.hpp>
 #include <Geode/utils/base64.hpp>
 #include <Geode/utils/general.hpp>
+#include <Geode/utils/string.hpp>
 #include <matjson.hpp>
 #include <asp/fs.hpp>
 #include <algorithm>
@@ -482,7 +483,7 @@ file::PickResult writeExport(asp::fs::Path path, std::string const& json) {
 #ifdef GEODE_IS_IOS
         auto size = asp::fs::fileSize(path);
         if (!size || size.unwrap() != json.size())
-            return Err("Could not verify the exported JSON in the selected folder");
+            return Err("Could not verify the exported JSON in Documents/Leaderboard Tools");
 #endif
         return Ok(std::optional{std::move(path)});
     } catch (std::exception const& e) {
@@ -491,6 +492,21 @@ file::PickResult writeExport(asp::fs::Path path, std::string const& json) {
 }
 
 void chooseDestination(std::string filename, std::string json, LevelStatsManager::Completion finish) {
+#ifdef GEODE_IS_IOS
+    auto saveDir = dirs::getSaveDir();
+    auto documents = saveDir.parent();
+    if (!documents) return finish(Err("Cannot locate Documents"));
+    auto folder = documents->toPath() / "Leaderboard Tools";
+    runWorker([folder, filename = std::move(filename), json = std::move(json)]() -> file::PickResult {
+        auto created = file::createDirectoryAll(folder);
+        if (!created) return Err("Cannot create export folder: {}", created.unwrapErr().toString());
+        return writeExport(folder / filename, json);
+    }, [folder, finish = std::move(finish)](file::PickResult result) mutable {
+        if (result && !file::openFolder(utils::string::replace(folder.string(), " ", "%20")))
+            log::warn("Export saved, but could not open Documents/Leaderboard Tools");
+        finish(std::move(result));
+    });
+#else
     file::FilePickOptions options;
     options.defaultPath = asp::fs::Path(filename);
 #ifdef GEODE_IS_MACOS
@@ -516,6 +532,7 @@ void chooseDestination(std::string filename, std::string json, LevelStatsManager
                 return writeExport(std::move(path), json);
             }, std::move(finish));
         });
+#endif
 }
 }
 
