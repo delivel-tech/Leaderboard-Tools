@@ -460,12 +460,20 @@ std::string decode(std::string bytes) {
     return cocos2d::ZipUtils::decompressString(bytes, encrypted, 11);
 }
 
-file::PickResult exportTo(asp::fs::Path path, std::string xml) {
+template <class Work, class Callback>
+void runWorker(Work work, Callback callback) {
+    async::runtime().spawnBlocking<void>([work = std::move(work), callback = std::move(callback)]() mutable {
+        auto result = work();
+        queueInMainThread([result = std::move(result), callback = std::move(callback)]() mutable {
+            callback(std::move(result));
+        });
+    });
+}
+
+file::PickResult writeExport(asp::fs::Path path, std::string const& json) {
     try {
-        log::debug("Level export: parsing save");
-        auto json = fromPlist(xml);
         log::debug("Level export: writing {} bytes", json.size());
-#if defined(GEODE_IS_WINDOWS) || defined(GEODE_IS_MACOS) || defined(GEODE_IS_IOS)
+#if defined(GEODE_IS_WINDOWS) || defined(GEODE_IS_MACOS)
         auto written = file::writeStringSafe(path, json);
 #else
         auto written = file::writeString(path, json);
@@ -481,6 +489,34 @@ file::PickResult exportTo(asp::fs::Path path, std::string xml) {
         return Err("Level export failed: {}", e.what());
     }
 }
+
+void chooseDestination(std::string filename, std::string json, LevelStatsManager::Completion finish) {
+    file::FilePickOptions options;
+    options.defaultPath = asp::fs::Path(filename);
+#ifdef GEODE_IS_MACOS
+    auto home = std::getenv("HOME");
+    auto dir = home ? asp::fs::Path(home) : dirs::getSaveDir();
+    if ((dir / "Downloads").isDir()) dir = dir / "Downloads";
+    options.defaultPath = dir / filename;
+#endif
+    options.filters = {{"JSON", {"*.json"}}};
+    async::spawn(file::pick(file::PickMode::SaveFile, std::move(options)),
+        [json = std::move(json), finish = std::move(finish)](file::PickResult result) mutable {
+            if (!result || !result.unwrap()) return finish(std::move(result));
+            auto path = std::move(result).unwrap().value();
+#if defined(GEODE_IS_WINDOWS) || defined(GEODE_IS_MACOS)
+            if (!path.hasExtension()) {
+                path.replaceExtension("json");
+                if (path.exists()) return finish(Err("Select the existing .json file to confirm replacement"));
+            }
+            if (path.extension() != "json" && path.extension() != "JSON")
+                return finish(Err("Please choose a .json file"));
+#endif
+            runWorker([path = std::move(path), json = std::move(json)]() mutable {
+                return writeExport(std::move(path), json);
+            }, std::move(finish));
+        });
+}
 }
 
 void LevelStatsManager::extractLevels(Completion completion) {
@@ -491,87 +527,51 @@ void LevelStatsManager::extractLevels(Completion completion) {
     auto username = GJAccountManager::get()->m_username;
     if (username.empty() || username.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_- ") != std::string::npos)
         username = "player";
-    file::FilePickOptions options;
     auto filename = username + "_levels.json";
-#ifdef GEODE_IS_IOS
-    constexpr auto mode = file::PickMode::OpenFolder;
-#else
-    constexpr auto mode = file::PickMode::SaveFile;
-    options.defaultPath = asp::fs::Path(filename);
-#ifdef GEODE_IS_MACOS
-    auto home = std::getenv("HOME");
-    auto dir = home ? asp::fs::Path(home) : dirs::getSaveDir();
-    if ((dir / "Downloads").isDir()) dir = dir / "Downloads";
-    options.defaultPath = dir / filename;
-#endif
-    options.filters = {{"JSON", {"*.json"}}};
-#endif
-
     busy = true;
     auto finish = [cb = std::move(completion)](file::PickResult result) mutable {
         busy = false;
         if (!result) log::error("{}", result.unwrapErr());
         if (cb) cb(std::move(result));
     };
-    async::spawn(file::pick(mode, std::move(options)),
-        [finish = std::move(finish), filename = std::move(filename)](file::PickResult result) mutable {
-            if (!result || !result.unwrap()) return finish(std::move(result));
-            auto path = std::move(result).unwrap().value();
+
+    auto source = dirs::getSaveDir() / "CCGameManager.dat";
+    runWorker([source = std::move(source)] {
+        auto save = file::readBinary(source);
 #ifdef GEODE_IS_IOS
-            if (!path.isDir() || path.string().find("/tmp/") != std::string::npos ||
-                path.string().find("/Documents/Inbox/") != std::string::npos)
-                return finish(Err("Files did not return a writable folder. Choose a local folder in On My iPhone or iPad."));
-            auto folder = path;
-            path = folder / filename;
-            for (int i = 1; path.exists(); ++i)
-                path = folder / fmt::format("{} ({}).json", filename.substr(0, filename.size() - 5), i);
+        if (!save && !source.exists()) {
+            auto dir = dirs::getSaveDir();
+            if (auto parent = dir.parent())
+                save = file::readBinary(parent->toPath() / "CCGameManager.dat");
+        }
 #endif
-#if defined(GEODE_IS_WINDOWS) || defined(GEODE_IS_MACOS)
-            if (!path.hasExtension()) {
-                path.replaceExtension("json");
-                if (path.exists()) return finish(Err("Select the existing .json file to confirm replacement"));
+        return save;
+    }, [filename = std::move(filename), finish = std::move(finish)](auto save) mutable {
+        if (!save) return finish(Err("Cannot read CCGameManager.dat: {}", save.unwrapErr().toString()));
+        if (save.unwrap().empty()) return finish(Err("CCGameManager.dat is empty"));
+        std::string xml;
+        try {
+            auto const& bytes = save.unwrap();
+            log::debug("Level export: decoding {} bytes", bytes.size());
+            xml = decode(std::string(bytes.begin(), bytes.end()));
+        } catch (std::exception const& e) {
+            return finish(Err("Cannot decode save: {}", e.what()));
+        }
+        if (xml.empty()) return finish(Err("Cannot decode CCGameManager.dat"));
+
+        runWorker([xml = std::move(xml)]() -> Result<std::string> {
+            try {
+                auto json = fromPlist(xml);
+                if (json.empty()) return Err("Generated JSON is empty");
+                return Ok(std::move(json));
+            } catch (std::exception const& e) {
+                return Err("Cannot generate JSON: {}", e.what());
             }
-            if (path.extension() != "json" && path.extension() != "JSON")
-                return finish(Err("Please choose a .json file"));
-#endif
-            log::debug("Level export: destination selected");
-            auto source = dirs::getSaveDir() / "CCGameManager.dat";
-            async::runtime().spawnBlocking<void>([
-                source = std::move(source), path = std::move(path), finish = std::move(finish)
-            ]() mutable {
-                auto save = file::readBinary(source);
-#ifdef GEODE_IS_IOS
-                if (!save && !source.exists()) {
-                    auto dir = dirs::getSaveDir();
-                    if (auto parent = dir.parent())
-                        save = file::readBinary(parent->toPath() / "CCGameManager.dat");
-                }
-#endif
-                queueInMainThread([
-                    save = std::move(save), path = std::move(path), finish = std::move(finish)
-                ]() mutable {
-                    if (!save) return finish(Err("Cannot read CCGameManager.dat: {}", save.unwrapErr().toString()));
-                    if (save.unwrap().empty()) return finish(Err("CCGameManager.dat is empty"));
-                    std::string xml;
-                    try {
-                        auto const& bytes = save.unwrap();
-                        log::debug("Level export: decoding {} bytes", bytes.size());
-                        xml = decode(std::string(bytes.begin(), bytes.end()));
-                    } catch (std::exception const& e) {
-                        return finish(Err("Cannot decode save: {}", e.what()));
-                    }
-                    if (xml.empty()) return finish(Err("Cannot decode CCGameManager.dat"));
-                    async::runtime().spawnBlocking<void>([
-                        path = std::move(path), xml = std::move(xml), finish = std::move(finish)
-                    ]() mutable {
-                        auto result = exportTo(std::move(path), std::move(xml));
-                        queueInMainThread([finish = std::move(finish), result = std::move(result)]() mutable {
-                            finish(std::move(result));
-                        });
-                    });
-                });
-            });
+        }, [filename = std::move(filename), finish = std::move(finish)](Result<std::string> json) mutable {
+            if (!json) return finish(Err(std::move(json).unwrapErr()));
+            chooseDestination(std::move(filename), std::move(json).unwrap(), std::move(finish));
         });
+    });
 }
 
 Result<> LevelStatsManager::uncompleteLevel() {
