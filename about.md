@@ -8,7 +8,3 @@
 
 > ![❌](frame:GJ_deleteIcon_001.png?scale=0.50) <cp>**Level Uncompleting**</c>: Lets you uncomplete a level and erase the stats from it from your account. Go to Level Options -> Uncomplete button to uncomplete.
 
----
-
-![🗨️](frame:gj_discordIcon_001.png?scale=0.375) **More info can be found on [Geometry Dash Leaderboards Server](https://discord.gg/QmcphSkfqm)**
-

@@ -459,14 +459,11 @@ std::string decode(std::string bytes) {
     return cocos2d::ZipUtils::decompressString(bytes, encrypted, 11);
 }
 
-file::PickResult exportTo(asp::fs::Path path) {
+file::PickResult exportTo(asp::fs::Path path, std::string xml) {
     try {
-        auto save = file::readBinary(dirs::getSaveDir() / "CCGameManager.dat");
-        if (!save || save.unwrap().empty()) return Err("Cannot read CCGameManager.dat");
-        auto& bytes = save.unwrap();
-        auto xml = decode(std::string(bytes.begin(), bytes.end()));
-        if (xml.empty()) return Err("Cannot decode CCGameManager.dat");
+        log::debug("Level export: parsing save");
         auto json = fromPlist(xml);
+        log::debug("Level export: writing {} bytes", json.size());
 #if defined(GEODE_IS_WINDOWS) || defined(GEODE_IS_MACOS)
         auto written = file::writeStringSafe(path, json);
 #else
@@ -516,10 +513,34 @@ void LevelStatsManager::extractLevels(Completion completion) {
             if (path.extension() != "json" && path.extension() != "JSON")
                 return finish(Err("Please choose a .json file"));
 #endif
-            async::runtime().spawnBlocking<void>([path = std::move(path), finish = std::move(finish)]() mutable {
-                auto exported = exportTo(std::move(path));
-                queueInMainThread([finish = std::move(finish), exported = std::move(exported)]() mutable {
-                    finish(std::move(exported));
+            log::debug("Level export: destination selected");
+            auto source = dirs::getSaveDir() / "CCGameManager.dat";
+            async::runtime().spawnBlocking<void>([
+                source = std::move(source), path = std::move(path), finish = std::move(finish)
+            ]() mutable {
+                auto save = file::readBinary(source);
+                queueInMainThread([
+                    save = std::move(save), path = std::move(path), finish = std::move(finish)
+                ]() mutable {
+                    if (!save || save.unwrap().empty())
+                        return finish(Err("Cannot read CCGameManager.dat"));
+                    std::string xml;
+                    try {
+                        auto const& bytes = save.unwrap();
+                        log::debug("Level export: decoding {} bytes", bytes.size());
+                        xml = decode(std::string(bytes.begin(), bytes.end()));
+                    } catch (std::exception const& e) {
+                        return finish(Err("Cannot decode save: {}", e.what()));
+                    }
+                    if (xml.empty()) return finish(Err("Cannot decode CCGameManager.dat"));
+                    async::runtime().spawnBlocking<void>([
+                        path = std::move(path), xml = std::move(xml), finish = std::move(finish)
+                    ]() mutable {
+                        auto result = exportTo(std::move(path), std::move(xml));
+                        queueInMainThread([finish = std::move(finish), result = std::move(result)]() mutable {
+                            finish(std::move(result));
+                        });
+                    });
                 });
             });
         });
