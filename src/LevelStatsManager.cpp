@@ -15,6 +15,7 @@
 #include <Geode/utils/base64.hpp>
 #include <Geode/utils/general.hpp>
 #include <matjson.hpp>
+#include <asp/fs.hpp>
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -464,20 +465,17 @@ file::PickResult exportTo(asp::fs::Path path, std::string xml) {
         log::debug("Level export: parsing save");
         auto json = fromPlist(xml);
         log::debug("Level export: writing {} bytes", json.size());
-#if defined(GEODE_IS_WINDOWS) || defined(GEODE_IS_MACOS)
+#if defined(GEODE_IS_WINDOWS) || defined(GEODE_IS_MACOS) || defined(GEODE_IS_IOS)
         auto written = file::writeStringSafe(path, json);
 #else
         auto written = file::writeString(path, json);
 #endif
-#ifdef GEODE_IS_IOS
-        // Some Files providers allow the picker to create a file but reject later writes.
-        if (!written && path.extension() == "json" && path.filename()) {
-            auto local = dirs::getSaveDir() / path.filename().value();
-            if (!local.exists() && file::writeStringSafe(local, json))
-                return Ok(std::optional{std::move(local)});
-        }
-#endif
         if (!written) return Err("Cannot write JSON: {}", written.unwrapErr().toString());
+#ifdef GEODE_IS_IOS
+        auto size = asp::fs::fileSize(path);
+        if (!size || size.unwrap() != json.size())
+            return Err("Could not verify the exported JSON in the selected folder");
+#endif
         return Ok(std::optional{std::move(path)});
     } catch (std::exception const& e) {
         return Err("Level export failed: {}", e.what());
@@ -494,14 +492,21 @@ void LevelStatsManager::extractLevels(Completion completion) {
     if (username.empty() || username.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_- ") != std::string::npos)
         username = "player";
     file::FilePickOptions options;
-    options.defaultPath = asp::fs::Path(username + "_levels.json");
+    auto filename = username + "_levels.json";
+#ifdef GEODE_IS_IOS
+    // Geode SaveFile exports an empty placeholder before we can write the JSON.
+    constexpr auto mode = file::PickMode::OpenFolder;
+#else
+    constexpr auto mode = file::PickMode::SaveFile;
+    options.defaultPath = asp::fs::Path(filename);
 #ifdef GEODE_IS_MACOS
     auto home = std::getenv("HOME");
     auto dir = home ? asp::fs::Path(home) : dirs::getSaveDir();
     if ((dir / "Downloads").isDir()) dir = dir / "Downloads";
-    options.defaultPath = dir / (username + "_levels.json");
+    options.defaultPath = dir / filename;
 #endif
     options.filters = {{"JSON", {"*.json"}}};
+#endif
 
     busy = true;
     auto finish = [cb = std::move(completion)](file::PickResult result) mutable {
@@ -509,10 +514,19 @@ void LevelStatsManager::extractLevels(Completion completion) {
         if (!result) log::error("{}", result.unwrapErr());
         if (cb) cb(std::move(result));
     };
-    async::spawn(file::pick(file::PickMode::SaveFile, std::move(options)),
-        [finish = std::move(finish)](file::PickResult result) mutable {
+    async::spawn(file::pick(mode, std::move(options)),
+        [finish = std::move(finish), filename = std::move(filename)](file::PickResult result) mutable {
             if (!result || !result.unwrap()) return finish(std::move(result));
             auto path = std::move(result).unwrap().value();
+#ifdef GEODE_IS_IOS
+            if (!path.isDir() || path.string().find("/tmp/") != std::string::npos ||
+                path.string().find("/Documents/Inbox/") != std::string::npos)
+                return finish(Err("Files did not return a writable folder. Choose a local folder in On My iPhone or iPad."));
+            auto folder = path;
+            path = folder / filename;
+            for (int i = 1; path.exists(); ++i)
+                path = folder / fmt::format("{} ({}).json", filename.substr(0, filename.size() - 5), i);
+#endif
 #if defined(GEODE_IS_WINDOWS) || defined(GEODE_IS_MACOS)
             if (!path.hasExtension()) {
                 path.replaceExtension("json");
