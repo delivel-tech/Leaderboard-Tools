@@ -494,7 +494,6 @@ void LevelStatsManager::extractLevels(Completion completion) {
     file::FilePickOptions options;
     auto filename = username + "_levels.json";
 #ifdef GEODE_IS_IOS
-    // Geode SaveFile exports an empty placeholder before we can write the JSON.
     constexpr auto mode = file::PickMode::OpenFolder;
 #else
     constexpr auto mode = file::PickMode::SaveFile;
