@@ -31,12 +31,20 @@ class $modify(LeaderboardTools, SupportLayer) {
             [](auto*) {
                 LevelStatsManager::extractLevels([](auto result) {
                     if (result.isErr()) {
-                        Notification::create("Failed to extract Level Stats File!", NotificationIcon::Error)->show();
+                        FLAlertLayer::create("Export failed", result.unwrapErr(), "OK")->show();
                         return;
                     }
 
                     if (!result.unwrap()) return;
 
+#ifdef GEODE_IS_IOS
+                    auto const& path = result.unwrap().value();
+                    if (path.parent() == geode::dirs::getSaveDir()) {
+                        FLAlertLayer::create("Export saved locally",
+                            fmt::format("Find your file in the game's save folder:\n{}", path.filename().value()), "OK")->show();
+                        return;
+                    }
+#endif
                     Notification::create("Success! Level Stats File exported.", NotificationIcon::Success)->show();
                 });
             }

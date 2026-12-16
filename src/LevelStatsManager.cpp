@@ -469,7 +469,15 @@ file::PickResult exportTo(asp::fs::Path path, std::string xml) {
 #else
         auto written = file::writeString(path, json);
 #endif
-        if (!written) return Err("Cannot write level stats file");
+#ifdef GEODE_IS_IOS
+        // Some Files providers allow the picker to create a file but reject later writes.
+        if (!written && path.extension() == "json" && path.filename()) {
+            auto local = dirs::getSaveDir() / path.filename().value();
+            if (!local.exists() && file::writeStringSafe(local, json))
+                return Ok(std::optional{std::move(local)});
+        }
+#endif
+        if (!written) return Err("Cannot write JSON: {}", written.unwrapErr().toString());
         return Ok(std::optional{std::move(path)});
     } catch (std::exception const& e) {
         return Err("Level export failed: {}", e.what());
@@ -519,11 +527,18 @@ void LevelStatsManager::extractLevels(Completion completion) {
                 source = std::move(source), path = std::move(path), finish = std::move(finish)
             ]() mutable {
                 auto save = file::readBinary(source);
+#ifdef GEODE_IS_IOS
+                if (!save && !source.exists()) {
+                    auto dir = dirs::getSaveDir();
+                    if (auto parent = dir.parent())
+                        save = file::readBinary(parent->toPath() / "CCGameManager.dat");
+                }
+#endif
                 queueInMainThread([
                     save = std::move(save), path = std::move(path), finish = std::move(finish)
                 ]() mutable {
-                    if (!save || save.unwrap().empty())
-                        return finish(Err("Cannot read CCGameManager.dat"));
+                    if (!save) return finish(Err("Cannot read CCGameManager.dat: {}", save.unwrapErr().toString()));
+                    if (save.unwrap().empty()) return finish(Err("CCGameManager.dat is empty"));
                     std::string xml;
                     try {
                         auto const& bytes = save.unwrap();
