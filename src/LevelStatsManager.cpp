@@ -480,10 +480,10 @@ file::PickResult writeExport(asp::fs::Path path, std::string const& json) {
         auto written = file::writeString(path, json);
 #endif
         if (!written) return Err("Cannot write JSON: {}", written.unwrapErr().toString());
-#ifdef GEODE_IS_IOS
+#ifdef GEODE_IS_MOBILE
         auto size = asp::fs::fileSize(path);
         if (!size || size.unwrap() != json.size())
-            return Err("Could not verify the exported JSON in Documents/Leaderboard Tools");
+            return Err("Could not verify the exported JSON in Leaderboard Tools");
 #endif
         return Ok(std::optional{std::move(path)});
     } catch (std::exception const& e) {
@@ -492,18 +492,24 @@ file::PickResult writeExport(asp::fs::Path path, std::string const& json) {
 }
 
 void chooseDestination(std::string filename, std::string json, LevelStatsManager::Completion finish) {
-#ifdef GEODE_IS_IOS
+#ifdef GEODE_IS_MOBILE
     auto saveDir = dirs::getSaveDir();
-    auto documents = saveDir.parent();
-    if (!documents) return finish(Err("Cannot locate Documents"));
-    auto folder = documents->toPath() / "Leaderboard Tools";
+    auto baseDir = saveDir.parent();
+    if (!baseDir) return finish(Err("Cannot locate the launcher directory"));
+    auto folder = baseDir->toPath() / "Leaderboard Tools";
     runWorker([folder, filename = std::move(filename), json = std::move(json)]() -> file::PickResult {
         auto created = file::createDirectoryAll(folder);
         if (!created) return Err("Cannot create export folder: {}", created.unwrapErr().toString());
         return writeExport(folder / filename, json);
     }, [folder, finish = std::move(finish)](file::PickResult result) mutable {
-        if (result && !file::openFolder(utils::string::replace(folder.string(), " ", "%20")))
-            log::warn("Export saved, but could not open Documents/Leaderboard Tools");
+        if (result) {
+#ifdef GEODE_IS_IOS
+            auto opened = file::openFolder(utils::string::replace(folder.string(), " ", "%20"));
+#else
+            auto opened = file::openFolder(folder);
+#endif
+            if (!opened) log::warn("Export saved, but could not open {}", folder.string());
+        }
         finish(std::move(result));
     });
 #else
@@ -615,17 +621,28 @@ Result<> LevelStatsManager::uncompleteLevel(GJGameLevel* level) {
         saved->m_gauntletLevel != level->m_gauntletLevel)
         return Err("Matching saved level not found");
 
+    int daily = saved->m_dailyID.value();
+    auto id = utils::numToString(daily > 0 ? daily : saved->m_levelID.value());
+    auto scores = daily > 0 ? stats->m_timelyCurrencyScores :
+        saved->m_gauntletLevel ? stats->m_gauntletCurrencyScores : stats->m_onlineCurrencyScores;
+    if (!scores) return Err("Level orb statistics are unavailable");
+
+    auto subtract = [stats](char const* key, int amount) {
+        if (amount > 0) stats->setStat(key, std::max(0, stats->getStat(key) - amount));
+    };
+
+    if (scores->objectForKey(id)) {
+        int awarded = stats->getAwardedCurrencyForLevel(saved);
+        scores->removeObjectForKey(id);
+        subtract("14", awarded);
+        subtract("22", awarded);
+    }
+
     if (stats->hasCompletedLevel(saved)) {
-        int daily = level->m_dailyID.value();
-        auto id = utils::numToString(daily > 0 ? daily : level->m_levelID.value());
         std::string prefix = daily > 0 ? "d" : level->m_gauntletLevel ? "g" : "";
         auto completed = stats->m_completedLevels;
         bool earnedStars = completed->objectForKey(prefix + "star_" + id) != nullptr;
         bool earnedDemon = completed->objectForKey(prefix + "demon_" + id) != nullptr;
-        auto subtract = [stats](char const* key, int amount) {
-            if (amount > 0) stats->setStat(key, std::max(0, stats->getStat(key) - amount));
-        };
-
         stats->uncompleteLevel(saved);
         subtract("4", 1);
         if (earnedStars) subtract(level->isPlatformer() ? "28" : "6", level->m_stars.value());

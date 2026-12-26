@@ -16,7 +16,7 @@ class $modify(LeaderboardTools, SupportLayer) {
 
         auto buttonMenu = CCMenu::create();
         layer->addChild(buttonMenu);
-        buttonMenu->setPosition(382.f, 70.f);
+        buttonMenu->setPosition(layer->getContentSize() * 0.5f + CCPoint{98.f, -90.f});
 
         auto spr = CCScale9Sprite::create("GJ_button_04.png");
         spr->setContentSize({41.5f, 25.f});
