@@ -13,5 +13,8 @@
 	"description": "Tools for Leaderboards",
 	"dependencies": {
 		"geode.node-ids": ">=v1.23.3"
+	},
+	"links": {
+		"source": "https://github.com/delivel-tech/Leaderboard-Tools/"
 	}
 }
